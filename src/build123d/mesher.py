@@ -86,6 +86,7 @@ import sys
 import warnings
 from collections.abc import Iterable
 from io import BytesIO
+from itertools import combinations
 from os import PathLike, fsdecode
 from typing import Literal
 from uuid import UUID
@@ -382,7 +383,12 @@ class Mesher:
                     shapes.extend(
                         (child, input_shape.location) for child in input_shape.children
                     )
-                elif input_shape.label or input_shape.color is not None:
+                elif (
+                    input_shape.label
+                    or input_shape.color is not None
+                    or uuid_value is not None
+                ):
+                    # The label, the color or the UUID belongs to the whole Compound
                     shapes.append((input_shape, Location()))
                 else:
                     shapes.extend((s, Location()) for s in input_shape)
@@ -499,6 +505,20 @@ class Mesher:
         if not outer_shell.is_manifold:
             return outer_shell
 
+        # Closed shells that face outwards (volume > 0) and whose bounding boxes are
+        # apart can't be voids. Each one is a body, such as the parts on one plate. The
+        # volume of a flat or tiny shell is too small to tell.
+        if inner_shells and all(shell.is_manifold for shell in inner_shells):
+            boxes = [shell.bounding_box() for shell in bd_shells]
+            bodies = [
+                Solid(BRepBuilderAPI_MakeSolid(shell.wrapped).Solid())
+                for shell in bd_shells
+            ]
+            if all(a.disjoint(b) for a, b in combinations(boxes, 2)) and all(
+                body.volume > TOLERANCE * body.area for body in bodies
+            ):
+                return Compound(bodies)
+
         solid_builder = BRepBuilderAPI_MakeSolid(outer_shell.wrapped)
         for inner_shell in inner_shells:
             solid_builder.Add(inner_shell.wrapped)
@@ -508,6 +528,10 @@ class Mesher:
 
     def read(self, file_name: PathLike | str | bytes) -> list[Shape]:
         """read
+
+        Each mesh becomes one shape. A mesh of several closed bodies that face outwards
+        and whose bounding boxes are apart, such as the parts on one print plate, becomes
+        a Compound.
 
         Args:
             file_name Union[PathLike, str, bytes]: file path

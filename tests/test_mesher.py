@@ -359,6 +359,61 @@ class TestHollowImport(unittest.TestCase):
         self.assertAlmostEqual(test_shape.volume, stl[0].volume, 0)
 
 
+class TestSeparateBodiesImport(unittest.TestCase):
+    """One mesh can hold several bodies, such as the parts on one print plate"""
+
+    def test_parts_on_one_plate(self):
+        plate = Compound([Box(40, 30, 20), Location((50, 0, -9)) * Box(20, 30, 2)])
+        plate.label = "plate"
+        exporter = Mesher()
+        exporter.add_shape(plate)
+        exporter.write(self.tmp_path / "plate.3mf")
+        read = Mesher().read(self.tmp_path / "plate.3mf")[0]
+
+        self.assertEqual(read.label, "plate")
+        self.assertTrue(read.is_valid)
+        box, lid = read.solids().sort_by(Axis.X)
+        self.assertAlmostEqual(box.volume, 40 * 30 * 20, 3)
+        self.assertAlmostEqual(lid.volume, 20 * 30 * 2, 3)
+        around_lid = Location((50, 0, 0)) * Box(30, 40, 40)
+        self.assertAlmostEqual((read & around_lid).volume, lid.volume, 3)
+
+    def test_export_again(self):
+        boxes = Compound([Location((x, 0, 0)) * Box(5, 5, 5) for x in (0, 10, 20)])
+        export_stl(boxes, self.tmp_path / "boxes.stl")
+        read = Mesher().read(self.tmp_path / "boxes.stl")[0]
+        self.assertEqual(len(read.solids()), 3)
+
+        # Several meshes can't have the same UUID
+        for uuid_value, mesh_count in ((None, 3), (uuid.uuid4(), 1)):
+            exporter = Mesher()
+            exporter.add_shape(read, uuid_value=uuid_value)
+            self.assertEqual(exporter.mesh_count, mesh_count)
+            exporter.write(self.tmp_path / "boxes.3mf")
+            again = Compound(Mesher().read(self.tmp_path / "boxes.3mf"))
+            self.assertEqual(len(again.solids()), 3)
+            self.assertAlmostEqual(again.volume, 3 * 5**3, 3)
+
+    def test_shells_that_stay_in_one_solid(self):
+        small_faces = (Location((30, 0, 0)) * Box(5, 5, 5)).faces()
+        others = {
+            "inside": Box(10, 10, 10),
+            "crossing": Location((10, 3, 5)) * Box(20, 20, 20),
+            "two crossing each other": Compound(
+                [Location((x, x / 10, 1)) * Box(5, 5, x / 5) for x in (30, 33)]
+            ),
+            "open": Compound(small_faces[1:]),
+            "inside out": Compound([-face for face in small_faces]),
+            "flat": Compound([small_faces[0], -small_faces[0]]),
+        }
+        for name, other in others.items():
+            with self.subTest(name):
+                shapes = Compound([Box(20, 20, 20), other])
+                export_stl(shapes, self.tmp_path / "shapes.stl")
+                read = Mesher().read(self.tmp_path / "shapes.stl")[0]
+                self.assertIsInstance(read, Solid)
+
+
 class TestImportDegenerateTriangles(unittest.TestCase):
     def test_degenerate_import(self):
         """Some STLs may contain 'triangles' where all three points are on a line"""
