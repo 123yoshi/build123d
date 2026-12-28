@@ -120,7 +120,7 @@ from build123d.geometry import TOLERANCE, Color, Location
 from build123d.topology.composite import Compound
 from build123d.topology.shape_core import Shape, downcast
 from build123d.topology.three_d import Solid
-from build123d.topology.two_d import Shell
+from build123d.topology.two_d import Face, Shell
 
 
 class Mesher:
@@ -493,18 +493,71 @@ class Mesher:
             bd_shells = [Shell(occ_sewed_shape)]
 
         outer_shell = max(bd_shells, key=lambda s: math.prod(s.bounding_box().size))
-        inner_shells = [s for s in bd_shells if s is not outer_shell]
 
         # The the shell isn't water tight just return it else create a solid
         if not outer_shell.is_manifold:
             return outer_shell
 
-        solid_builder = BRepBuilderAPI_MakeSolid(outer_shell.wrapped)
-        for inner_shell in inner_shells:
-            solid_builder.Add(inner_shell.wrapped)
-        shape_obj = Solid(solid_builder.Solid())
+        if len(bd_shells) == 1:
+            return Solid(BRepBuilderAPI_MakeSolid(outer_shell.wrapped).Solid())
 
-        return shape_obj
+        # Only a water tight shell bounds a solid, the others stay shells
+        closed = [s for s in bd_shells if s is outer_shell or s.is_manifold]
+        bodies: list[Shape] = [*Mesher._solids_from_shells(closed)]
+        bodies.extend(s for s in bd_shells if not any(s is c for c in closed))
+        return bodies[0] if len(bodies) == 1 else Compound(bodies)
+
+    @staticmethod
+    def _solids_from_shells(shells: list[Shell]) -> list[Solid]:
+        """Build the solids that the closed shells of one mesh bound
+
+        A mesh can hold several bodies, and a body can have voids with more
+        bodies inside them. A shell inside an even number of the others is the
+        outside of a body, and a shell inside an odd number of them is a void
+        of the body around it.
+        """
+        boxes = [shell.bounding_box() for shell in shells]
+        order = sorted(
+            range(len(shells)), key=lambda i: math.prod(boxes[i].size), reverse=True
+        )
+        shells = [shells[i] for i in order]
+        boxes = [boxes[i] for i in order]
+
+        # Fill each shell on its own, facing outwards whichever way the mesh
+        # wound it, so that a point can be tested against it
+        filled: list[Solid] = []
+        for shell in shells:
+            solid = Solid(BRepBuilderAPI_MakeSolid(shell.wrapped).Solid())
+            if solid.volume < 0:
+                reversed_shell = TopoDS.Shell(shell.wrapped.Reversed())
+                solid = Solid(BRepBuilderAPI_MakeSolid(reversed_shell).Solid())
+            filled.append(solid)
+
+        # The shells around each shell, largest first. The shells of a mesh
+        # don't cross, so one point of a shell tells for all of it.
+        around: list[list[int]] = []
+        for i, shell in enumerate(shells):
+            first_face = TopExp_Explorer(shell.wrapped, TopAbs_ShapeEnum.TopAbs_FACE)
+            point = Face(TopoDS.Face(first_face.Current())).center()
+            around.append(
+                [
+                    j
+                    for j in range(i)
+                    if boxes[i].within(boxes[j]) and filled[j].is_inside(point)
+                ]
+            )
+
+        solids = []
+        for i, enclosing in enumerate(around):
+            if len(enclosing) % 2 == 1:
+                continue  # a void, added to the body around it
+            solid_builder = BRepBuilderAPI_MakeSolid(filled[i].shell().wrapped)
+            for j, others in enumerate(around):
+                if len(others) == len(enclosing) + 1 and others[-1] == i:
+                    void = TopoDS.Shell(filled[j].shell().wrapped.Reversed())
+                    solid_builder.Add(void)
+            solids.append(Solid(solid_builder.Solid()))
+        return solids
 
     def read(self, file_name: PathLike | str | bytes) -> list[Shape]:
         """read
