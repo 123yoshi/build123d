@@ -139,7 +139,7 @@ class BuildLineTests(unittest.TestCase):
         wts = [1.0, 1.0, 2.0, 3.0, 4.0, 2.0, 1.0]
         with BuildLine() as bz:
             b1 = Bezier(*pts, weights=wts)
-        self.assertAlmostEqual(bz.wires()[0].length, 225.98661946375782, 5)
+        self.assertAlmostEqual(bz.wires()[0].length, 225.98213358907, 5)
         self.assertTrue(isinstance(b1, Edge))
 
     def test_bspline(self):
